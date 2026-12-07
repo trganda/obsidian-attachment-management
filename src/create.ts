@@ -7,6 +7,7 @@ import { getOverrideSetting } from "./override";
 import { getMetadata } from "./settings/metadata";
 import { isExcluded } from "./exclude";
 import { getExtensionOverrideSetting } from "./model/extensionOverride";
+import { isReferencedMarkdownAttachment } from "./commons";
 import { isImage, isPastedImage, md5sum } from "./utils";
 import { saveOriginalName } from "./lib/originalStorage";
 import { t } from "./i18n/index";
@@ -68,7 +69,8 @@ export class CreateHandler {
     const { extSetting } = getExtensionOverrideSetting(attach.extension, setting);
 
     debugLog("processAttach - file.extension:", attach.extension);
-    if (extSetting === undefined && !isImage(attach.extension) && !isPastedImage(attach)) {
+    const folderMarkdown = isReferencedMarkdownAttachment(this.app, this.settings, source, attach.path);
+    if (extSetting === undefined && !isImage(attach.extension) && !isPastedImage(attach) && !folderMarkdown) {
       debugLog("renameFiles - no handle extension:", attach.extension);
       return;
     }

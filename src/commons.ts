@@ -1,7 +1,13 @@
 import { App, DataAdapter, TFile, TextFileView, normalizePath } from "obsidian";
-import { SETTINGS_ROOT_INFOLDER, SETTINGS_ROOT_NEXTTONOTE } from "./lib/constant";
+import { SETTINGS_ROOT_INFOLDER, SETTINGS_ROOT_NEXTTONOTE, SETTINGS_ROOT_OBSFOLDER } from "./lib/constant";
 import { path } from "./lib/path";
-import { AttachmentPathSettings, ExtensionOverrideSettings } from "./settings/settings";
+import { getOverrideSetting } from "./override";
+import {
+  AttachmentManagementPluginSettings,
+  AttachmentPathSettings,
+  ExtensionOverrideSettings,
+} from "./settings/settings";
+import { isMarkdownFile } from "./utils";
 
 /**
  * Return the active text file, `md` or `canvas`
@@ -62,6 +68,103 @@ export function getRootPath(notePath: string, setting: AttachmentPathSettings | 
   }
 
   return root === "/" ? root : normalizePath(root);
+}
+
+/**
+ * Fixed attachment root shared by every note that uses this setting.
+ * `inFolderBelow` uses `attachmentRoot`. `obsFolder` counts only when Obsidian
+ * itself is set to one fixed folder (not vault root, current folder, or `./sub`).
+ * Returns null for `nextToNote` and for an empty, `.`, or `/` root.
+ */
+export function getSpecifiedFolder(app: App, setting: AttachmentPathSettings): string | null {
+  let raw = "";
+
+  if (setting.saveAttE === SETTINGS_ROOT_INFOLDER) {
+    raw = setting.attachmentRoot;
+  } else if (setting.saveAttE === SETTINGS_ROOT_OBSFOLDER) {
+    //@ts-ignore
+    const obsmediadir = app.vault.getConfig("attachmentFolderPath");
+    if (typeof obsmediadir !== "string") {
+      return null;
+    }
+    if (obsmediadir === "/" || obsmediadir === "./" || obsmediadir.match(/\.\/.+/g) !== null) {
+      return null;
+    }
+    raw = obsmediadir;
+  } else {
+    return null;
+  }
+
+  const folder = normalizePath(path.join(raw));
+  if (folder === "" || folder === "." || folder === "/") {
+    return null;
+  }
+  return folder;
+}
+
+/** True when `filePath` is strictly below `folder` (`folder/…`, not `folder.md`). */
+export function isInsideFolder(filePath: string, folder: string): boolean {
+  return normalizePath(filePath).startsWith(normalizePath(folder) + "/");
+}
+
+/**
+ * True when `note`'s own setting has a specified folder and the note lives inside it.
+ * Such a note is not a rearrange source.
+ */
+export function isNoteInsideSpecifiedFolder(
+  app: App,
+  settings: AttachmentManagementPluginSettings,
+  note: TFile,
+): boolean {
+  const { setting } = getOverrideSetting(settings, note);
+  const folder = getSpecifiedFolder(app, setting);
+  if (folder === null) {
+    return false;
+  }
+  return isInsideFolder(note.path, folder);
+}
+
+/**
+ * True when `owner` is outside its specified folder and `targetPath` is a markdown
+ * file inside that same folder. Those linked notes are managed as attachments.
+ */
+export function isReferencedMarkdownAttachment(
+  app: App,
+  settings: AttachmentManagementPluginSettings,
+  owner: TFile,
+  targetPath: string,
+): boolean {
+  const target = app.vault.getAbstractFileByPath(targetPath);
+  if (!(target instanceof TFile) || !isMarkdownFile(target.extension)) {
+    return false;
+  }
+
+  const { setting } = getOverrideSetting(settings, owner);
+  const folder = getSpecifiedFolder(app, setting);
+  if (folder === null || isInsideFolder(owner.path, folder)) {
+    return false;
+  }
+  return isInsideFolder(target.path, folder);
+}
+
+/** True when `filePath` lies in the global specified folder or any override's. */
+export function isInsideAnySpecifiedFolder(
+  app: App,
+  settings: AttachmentManagementPluginSettings,
+  filePath: string,
+): boolean {
+  const folders: string[] = [];
+  const globalFolder = getSpecifiedFolder(app, settings.attachPath);
+  if (globalFolder !== null) {
+    folders.push(globalFolder);
+  }
+  for (const setting of Object.values(settings.overridePath)) {
+    const folder = getSpecifiedFolder(app, setting);
+    if (folder !== null) {
+      folders.push(folder);
+    }
+  }
+  return folders.some((folder) => isInsideFolder(filePath, folder));
 }
 
 export async function checkEmptyFolder(adapter: DataAdapter, path: string): Promise<boolean> {
