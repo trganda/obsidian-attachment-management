@@ -7,7 +7,7 @@ import { AttachmentManagementPluginSettings, AttachmentPathSettings } from "./se
 import { SETTINGS_VARIABLES_DATES, SETTINGS_VARIABLES_NOTENAME } from "./lib/constant";
 import { deduplicateNewName } from "./lib/deduplicate";
 import { getMetadata } from "./settings/metadata";
-import { getActiveFile } from "./commons";
+import { getActiveFile, isNoteInsideSpecifiedFolder, isReferencedMarkdownAttachment } from "./commons";
 import { isExcluded } from "./exclude";
 
 // const bannerRegex = /!\[\[(.*?)\]\]/i;
@@ -46,7 +46,11 @@ export class ArrangeHandler {
     debugLog("rearrangeAttachment - attachments:", Object.keys(attachments).length, Object.entries(attachments));
     for (const obNote of Object.keys(attachments)) {
       const innerFile = this.app.vault.getAbstractFileByPath(obNote);
-      if (!(innerFile instanceof TFile) || isAttachment(this.app, this.pluginSettings, innerFile)) {
+      if (
+        !(innerFile instanceof TFile) ||
+        isAttachment(this.app, this.pluginSettings, innerFile) ||
+        isNoteInsideSpecifiedFolder(this.app, this.pluginSettings, innerFile)
+      ) {
         debugLog(`rearrangeAttachment - ${obNote} not exists or is attachment, skipped`);
         continue;
       }
@@ -161,7 +165,8 @@ export class ArrangeHandler {
       if (file) {
         if (
           (file.parent && isExcluded(file.parent.path, this.pluginSettings)) ||
-          isAttachment(this.app, this.pluginSettings, file)
+          isAttachment(this.app, this.pluginSettings, file) ||
+          isNoteInsideSpecifiedFolder(this.app, settings, file)
         ) {
           allFiles = [];
           // new Notice(`${file.path} was excluded, skipped`);
@@ -177,7 +182,8 @@ export class ArrangeHandler {
     } else if (type == RearrangeType.FILE && file != undefined) {
       if (
         (file.parent && isExcluded(file.parent.path, this.pluginSettings)) ||
-        isAttachment(this.app, this.pluginSettings, file)
+        isAttachment(this.app, this.pluginSettings, file) ||
+        isNoteInsideSpecifiedFolder(this.app, settings, file)
       ) {
         allFiles = [];
         // new Notice(`${file.path} was excluded, skipped`);
@@ -201,10 +207,20 @@ export class ArrangeHandler {
 
     if (resolvedLinks) {
       for (const [mdFile, links] of Object.entries(resolvedLinks)) {
+        const owner = this.app.vault.getAbstractFileByPath(mdFile);
+        if (!(owner instanceof TFile)) {
+          continue;
+        }
+        if (isNoteInsideSpecifiedFolder(this.app, settings, owner)) {
+          continue;
+        }
         const attachmentsSet: Set<string> = new Set();
         if (links) {
           for (const [filePath] of Object.entries(links)) {
-            if (isAttachment(this.app, settings, filePath)) {
+            if (
+              isAttachment(this.app, settings, filePath) ||
+              isReferencedMarkdownAttachment(this.app, settings, owner, filePath)
+            ) {
               this.addToSet(attachmentsSet, filePath);
             }
           }

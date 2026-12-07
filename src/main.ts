@@ -10,7 +10,13 @@ import { debugLog } from "./lib/log";
 import { OverrideModal } from "./model/override";
 import { initI18n, t } from "./i18n/index";
 import { ConfirmModal } from "./model/confirm";
-import { checkEmptyFolder, getActiveFile } from "./commons";
+import {
+  checkEmptyFolder,
+  getActiveFile,
+  isInsideAnySpecifiedFolder,
+  isNoteInsideSpecifiedFolder,
+  isReferencedMarkdownAttachment,
+} from "./commons";
 import { deleteOverrideSetting, getOverrideSetting, getRenameOverrideSetting, updateOverrideSetting } from "./override";
 import { isAttachment, isMarkdownFile, isCanvasFile, matchExtension, md5sum } from "./utils";
 import { ArrangeHandler, RearrangeType } from "./arrange";
@@ -68,13 +74,16 @@ export default class AttachmentManagementPlugin extends Plugin {
           const curentTime = new Date().getTime();
           const timeGapMs = curentTime - file.stat.mtime;
           const timeGapCs = curentTime - file.stat.ctime;
-          // ignore markdown and canvas file.
-          if (timeGapMs > 1000 || timeGapCs > 1000 || isMarkdownFile(file.extension) || isCanvasFile(file.extension)) {
+          // Canvas stays out. Markdown is queued only when it already lies in a
+          // specified attachment folder; notes elsewhere are not attachments.
+          if (timeGapMs > 1000 || timeGapCs > 1000 || isCanvasFile(file.extension)) {
             return;
           }
-
-          // ignore excluded extension
-          if (matchExtension(file.extension, this.settings.excludeExtensionPattern)) {
+          if (isMarkdownFile(file.extension)) {
+            if (!isInsideAnySpecifiedFolder(this.app, this.settings, file.path)) {
+              return;
+            }
+          } else if (matchExtension(file.extension, this.settings.excludeExtensionPattern)) {
             debugLog("create - excluded file by extension", file);
             return;
           }
@@ -95,28 +104,35 @@ export default class AttachmentManagementPlugin extends Plugin {
           debugLog("on modify event - file:", file.path);
           // Use cachedRead instead of adapter.process to avoid writing the file back,
           // which would cause the editor to refresh and lose cursor position/focus.
-          this.app.vault.cachedRead(file).then((data) => {
-            // processing one file at one event loop, other files will be processed in the next event loop
-            const f = this.createdQueue.first();
-            if (f != undefined) {
-              this.app.vault.adapter.exists(f.path, true).then((exist) => {
-                if (exist) {
-                  const processor = new CreateHandler(this, this.settings);
-                  const link = this.app.fileManager.generateMarkdownLink(f, file.path);
-                  if (
-                    (file.extension == "md" && data.indexOf(link) != -1) ||
-                    (file.extension == "canvas" && data.indexOf(f.path) != -1)
-                  ) {
-                    // rename the attachment file `f`
-                    processor.processAttach(f, file);
-                    this.createdQueue.remove(f);
-                  }
-                } else {
-                  // remove not exists file
-                  debugLog("on modify event - file does not exist:", f.path);
-                  this.createdQueue.remove(f);
-                }
-              });
+          this.app.vault.cachedRead(file).then(async (data) => {
+            // One attachment per modify. Skip queue entries this note does not link,
+            // so a markdown file waiting for its owner does not block a later image.
+            for (const f of [...this.createdQueue]) {
+              const exist = await this.app.vault.adapter.exists(f.path, true);
+              if (!exist) {
+                debugLog("on modify event - file does not exist:", f.path);
+                this.createdQueue.remove(f);
+                continue;
+              }
+
+              const link = this.app.fileManager.generateMarkdownLink(f, file.path);
+              const linked =
+                (file.extension == "md" && data.indexOf(link) != -1) ||
+                (file.extension == "canvas" && data.indexOf(f.path) != -1);
+              if (!linked) {
+                continue;
+              }
+
+              if (
+                isMarkdownFile(f.extension) &&
+                !isReferencedMarkdownAttachment(this.app, this.settings, file, f.path)
+              ) {
+                continue;
+              }
+
+              new CreateHandler(this, this.settings).processAttach(f, file);
+              this.createdQueue.remove(f);
+              break;
             }
           });
         }),
@@ -151,6 +167,12 @@ export default class AttachmentManagementPlugin extends Plugin {
             if (file.parent && isExcluded(file.parent.path, this.settings)) {
               debugLog("rename - exclude path:", file.parent.path);
               new Notice(t("notices.fileExcluded", { path: file.path }));
+              return;
+            }
+
+            // A note living in the specified folder is not rearranged. This also
+            // stops a renamed in-folder markdown attachment from rearranging itself.
+            if (isNoteInsideSpecifiedFolder(this.app, this.settings, file)) {
               return;
             }
 
